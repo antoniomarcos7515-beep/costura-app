@@ -12,6 +12,7 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const req = e.request, url = new URL(req.url);
   if (req.method !== 'GET') return;
+  if (url.hostname === 'api.github.com') return; // dados do GitHub: sempre rede
   if (url.pathname.endsWith('/api.php') || url.pathname.endsWith('api.php')) return; // dados: sempre rede
   // página: tenta a rede (pega atualizações) e cai no cache se estiver offline
   if (req.mode === 'navigate') {

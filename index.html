@@ -140,23 +140,72 @@ body{overscroll-behavior-y:contain}
 <script>
 const ST=['Novo','Cortando','Costurando','Pronto','Entregue'];
 let cfg={nome:'',doc:'',tel:'',pix:'',cidade:''},orders=[],prods=[],view='list',cur=null,filt='Todos',desps=[],fm=new Date().toISOString().slice(0,7);
-/* Banco de dados: tudo passa pelo api.php (PHP + MySQL) */
+/* Banco de dados: GitHub (arquivo JSON em repositório privado) quando publicado no github.io; api.php (PHP+MySQL) nos demais casos */
+const GH_MODE=/github\.io$/.test(location.hostname)||!!localStorage.getItem('gh');
+let gh=(()=>{try{return JSON.parse(localStorage.getItem('gh')||'null')}catch(e){return null}})(),ghSha=null;
+const ghUrl=()=>`https://api.github.com/repos/${gh.repo}/contents/${gh.path||'confeccao.json'}`;
+const ghH=()=>({'Authorization':'Bearer '+gh.token,'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'});
+const b64e=s=>{const b=new TextEncoder().encode(s);let x='';for(let i=0;i<b.length;i+=0x8000)x+=String.fromCharCode.apply(null,b.subarray(i,i+0x8000));return btoa(x)};
+const b64d=s=>new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s/g,'')),c=>c.charCodeAt(0)));
+async function ghErr(r){let m='';try{m=(await r.json()).message}catch(e){}
+ if(r.status===401)return 'token inválido ou expirado. Na tela Empresa toque em "Desconectar" e conecte de novo.';
+ if(r.status===403)return 'sem permissão ('+m+'). O token precisa de acesso "Contents: Read and write" ao repositório.';
+ if(r.status===404)return 'repositório não encontrado. Confira o nome (usuario/repositorio) e se o token tem acesso a ele.';
+ return m||('erro '+r.status)}
+async function ghLoad(){
+ const r=await fetch(ghUrl(),{headers:ghH(),cache:'no-store'});
+ if(r.status===404){const q=await fetch('https://api.github.com/repos/'+gh.repo,{headers:ghH(),cache:'no-store'});
+  if(!q.ok)throw new Error(await ghErr(q));ghSha=null;return {vazio:true}}
+ if(!r.ok)throw new Error(await ghErr(r));
+ const j=await r.json();ghSha=j.sha;
+ if(!j.content)throw new Error('o arquivo de dados ficou grande demais para a API (use uma logo menor na tela Empresa).');
+ const d=JSON.parse(b64d(j.content));d.vazio=false;return d}
+async function ghSave(body){
+ const r=await fetch(ghUrl(),{method:'PUT',headers:{...ghH(),'Content-Type':'application/json'},
+  body:JSON.stringify({message:'Atualização '+new Date().toISOString(),content:b64e(body),...(ghSha?{sha:ghSha}:{})})});
+ if(r.status===409||r.status===422){alert('Outro aparelho salvou dados antes de você. A tela vai recarregar com os dados mais novos; refaça sua última alteração.');location.reload();throw new Error('conflito')}
+ if(!r.ok)throw new Error(await ghErr(r));
+ ghSha=(await r.json()).content.sha}
+function ghSetup(){
+ document.querySelector('.tabbar').style.display='none';
+ $('#app').innerHTML=`<div class="card"><h2 style="margin-top:0">Conectar ao GitHub</h2>
+ <p class="mut">Os pedidos ficam num arquivo dentro de um repositório <b>privado</b> seu. Isso é feito uma vez em cada aparelho.</p>
+ <label>Repositório (usuario/repositorio)</label><input id="g1" autocapitalize="none" autocorrect="off" placeholder="${esc(location.hostname.split('.')[0])}/confeccao-dados">
+ <label style="display:block;margin-top:10px">Token de acesso</label><input id="g2" type="password" autocapitalize="none" autocomplete="off" placeholder="github_pat_...">
+ <div class="acts" style="margin-top:12px"><button class="p" onclick="ghConnect()">Conectar</button></div></div>
+ <div class="card"><b>Como preparar (uma vez só)</b>
+ <ol class="mut" style="padding-left:20px;margin:8px 0 0">
+ <li>No GitHub, crie um repositório <b>privado</b> (ex.: confeccao-dados).</li>
+ <li>Em Settings → Developer settings → Personal access tokens → Fine-grained tokens, crie um token só para esse repositório, com a permissão <b>Contents: Read and write</b>.</li>
+ <li>Cole o repositório e o token acima.</li></ol></div>`}
+async function ghConnect(){
+ const repo=$('#g1').value.trim().replace(/^https?:\/\/github\.com\//,'').replace(/\.git$/,'').replace(/\/$/,''),token=$('#g2').value.trim();
+ if(!/^[^\/\s]+\/[^\/\s]+$/.test(repo)||!token)return alert('Preencha o repositório (usuario/repositorio) e o token.');
+ gh={repo,token,path:'confeccao.json'};
+ try{await ghLoad()}catch(e){gh=null;return alert('Não consegui conectar.\n\nMotivo: '+(/fetch|network/i.test(e.message)?'sem conexão com a internet.':e.message))}
+ localStorage.setItem('gh',JSON.stringify(gh));document.querySelector('.tabbar').style.display='';init()}
+function ghOut(){if(confirm('Desconectar este aparelho do GitHub? Os dados continuam salvos no repositório.')){localStorage.removeItem('gh');location.reload()}}
+function ghCard(){return GH_MODE&&gh?`<div class="card"><b>Dados no GitHub</b><p class="mut">${esc(gh.repo)}</p><div class="acts"><button onclick="ghOut()">Desconectar este aparelho</button></div></div>`:''}
 let fila=Promise.resolve();
 function save(){const body=JSON.stringify({cfg,orders,prods,desps});
  fila=fila.then(async()=>{
+  if(GH_MODE){await ghSave(body);return}
   const r=await fetch('api.php',{method:'POST',headers:{'Content-Type':'application/json'},body});
   const t=await r.text();let d={};try{d=JSON.parse(t)}catch(e){}
   if(!r.ok||d.erro)throw new Error(d.erro||('Resposta inválida do api.php: '+t.trim().slice(0,200)))
- }).catch(e=>alert('Não consegui salvar no banco de dados.\n\nMotivo: '+(/fetch|network/i.test(e.message)?'sem conexão com a internet. Conecte e repita a alteração.':e.message)))}
+ }).catch(e=>{if(e.message==='conflito')return;alert('Não consegui salvar no banco de dados.\n\nMotivo: '+(/fetch|network/i.test(e.message)?'sem conexão com a internet. Conecte e repita a alteração.':e.message))})}
 async function init(){
- try{const r=await fetch('api.php');if(r.status===404)throw new Error('api.php não foi encontrado na mesma pasta do index.html.');
-  const t=await r.text();let d;
-  try{d=JSON.parse(t)}catch(e){throw new Error(t.trim().startsWith('<?php')?'O servidor não está executando PHP (o api.php apareceu como texto). Use XAMPP/Laragon ou rode "php -S localhost:8000" na pasta.':'Resposta inválida do api.php: '+t.trim().slice(0,200))}
-  if(d.erro)throw new Error(d.erro);
+ if(GH_MODE&&!(gh&&gh.repo&&gh.token)){ghSetup();return}
+ try{let d;
+  if(GH_MODE)d=await ghLoad();
+  else{const r=await fetch('api.php');if(r.status===404)throw new Error('api.php não foi encontrado na mesma pasta do index.html.');
+   const t=await r.text();
+   try{d=JSON.parse(t)}catch(e){throw new Error(t.trim().startsWith('<?php')?'O servidor não está executando PHP (o api.php apareceu como texto). Use XAMPP/Laragon ou rode "php -S localhost:8000" na pasta.':'Resposta inválida do api.php: '+t.trim().slice(0,200))}
+   if(d.erro)throw new Error(d.erro)}
   if(d.vazio){try{const o=JSON.parse(localStorage.getItem('ord')||'[]');
    if(o.length&&confirm('Importar os dados que estavam salvos neste aparelho para o banco de dados?')){
     cfg=JSON.parse(localStorage.getItem('cfg')||'null')||cfg;orders=o;prods=JSON.parse(localStorage.getItem('prods')||'[]');save()}}catch(e){}}
-  else{cfg=d.cfg||cfg;orders=d.orders;prods=d.prods;desps=d.desps||[]}
+  else{cfg=d.cfg||cfg;orders=d.orders||[];prods=d.prods||[];desps=d.desps||[]}
  }catch(e){alert('Não consegui conectar ao banco de dados.\n\nMotivo: '+(/fetch|network/i.test(e.message)?'sem conexão com a internet.':e.message))}
  netUI();render()}
 const $=s=>document.querySelector(s);
@@ -264,7 +313,7 @@ function cfgView(){return `<div class="card"><p class="mut">Esses dados aparecem
  <label>Marca d’água com a logo</label><div class="acts" style="margin:0"><label style="margin:0;display:flex;gap:6px;align-items:center"><input type="checkbox" style="width:auto" ${cfg.wmApp===false?'':'checked'} onchange="cfg.wmApp=this.checked;save();applyTema()"> No sistema</label><label style="margin:0;display:flex;gap:6px;align-items:center"><input type="checkbox" style="width:auto" ${cfg.wmDoc===false?'':'checked'} onchange="cfg.wmDoc=this.checked;save();applyTema()"> Na nota</label></div>
  <label>Intensidade da marca d’água</label><input type="range" min="3" max="25" value="${cfg.wmo||8}" oninput="cfg.wmo=+this.value;save();applyTema()">
  <label>Tema de cores</label><div class="acts" id="temas" style="margin:0">${TEMAS.map(t=>`<button class="${(cfg.tema||'auto')===t[0]?'on':''}" onclick="setTema('${t[0]}')" style="border-left:10px solid ${t[2]}">${t[1]}</button>`).join('')}</div>
- <div class="acts"><button class="p" onclick="saveCfg()">Salvar</button></div></div>${instCard()}`}
+ <div class="acts"><button class="p" onclick="saveCfg()">Salvar</button></div></div>${ghCard()}${instCard()}`}
 function instCard(){
  if(matchMedia('(display-mode: standalone)').matches||navigator.standalone)return '';
  const ios=/iphone|ipad|ipod/i.test(navigator.userAgent);
